@@ -398,37 +398,54 @@ return {trees,lights,map:map.canvas,land:vertices,indices,tiles,wet,props,water,
 function buildTree(tree){
 const trunk=[],limbs=[],tips=[],sprays=[],crown=[],poles=[];
 buildWood(tree,poles,trunk,limbs,tips);
-const florets=[],cells=new Map();
-let groupID=0;
-for(const [x,y,z,r,L,first,count] of tree.sprays){
-let area=0,light=0,u=0,v=0,w=0,r2=0;
-for(let i=first;i<first+count;i++){
-const b=tree.blooms[i],fold=1-b[12],s=b[3]*bloomScale;
+const florets=[],spurs=[];
+const weight=(p,x,y,z,a,g,r2)=>{
+p[0]+=x*a;p[1]+=y*a;p[2]+=z*a;p[3]+=a;
+p[4]+=g*a;p[5]+=a*(x*x+y*y+z*z+r2);
+};
+function resolve(p){
+const a=p[3];
+for(let k of [0,1,2,4,5])p[k]/=a;
+p[5]=Math.max(.004,p[5]-p[0]**2-p[1]**2-p[2]**2);
+return p;
+}
+const empty=()=>[0,0,0,0,0,0];
+let last,stem;
+for(const b of tree.blooms){
+const fold=1-b[12],s=b[3]*bloomScale;
 const g=(.76+.027*b[1]+.011*b[11])*(.27+.885*b[13]);
-const size=b[4]?-s:s;
-florets.push(b[0],b[1],b[2],size,b[5],b[6],b[7],fold,g,b[11]);
+florets.push(b[0],b[1],b[2],b[4]?-s:s,b[5],b[6],b[7],fold,g,b[11]);
+if(!last||b[8]!==last[8]||b[9]!==last[9]||b[10]!==last[10]){
+stem=empty();spurs.push(stem);last=b;
+}
 const a=s*s*(b[4]?.97:1.315-.235*fold);
-area+=a;light+=a*g;
-u+=b[0]*a;v+=b[1]*a;w+=b[2]*a;
-r2+=a*((b[0]-x)**2+(b[1]-y)**2+(b[2]-z)**2);
+const offset=s*(b[4]?.34:.185+.377*fold);
+weight(stem,b[0]+offset*b[5],b[1]+offset*b[6],b[2]+offset*b[7],a,g,s*s*.67);
 }
-u/=area;v/=area;w/=area;light/=area;
-const width=Math.sqrt(.008+r2/area);
-sprays.push(u,v,w,width,area,light,0,(groupID++*7)%16);
-const key=Math.floor(u/1.64)+64*Math.floor(v/1.64)+4096*Math.floor(w/1.64);
-if(!cells.has(key))cells.set(key,[]);
-cells.get(key).push([u,v,w,area,width,light]);
+spurs.forEach(resolve);
+function fit(points,centres,dest,level){
+for(let pass=0;pass<2;pass++){
+const sums=centres.map(empty);
+for(const [x,y,z,a,g,r2] of points){
+let best=Infinity,at=0;
+for(let i=0;i<centres.length;i++){
+const c=centres[i],dx=x-c[0],dy=y-c[1],dz=z-c[2],d=dx*dx+dy*dy+dz*dz;
+if(d<best){best=d;at=i}
 }
-for(const points of cells.values()){
-let area=0,x=0,y=0,z=0,light=0;
-for(const [u,v,w,a,r,L] of points){
-area+=a;x+=u*a;y+=v*a;z+=w*a;light+=L*a;
+weight(sums[at],x,y,z,a,g,r2);
 }
-x/=area;y/=area;z/=area;
-let moment=0;
-for(const [u,v,w,a,r] of points)moment+=a*((u-x)**2+(v-y)**2+(w-z)**2+r*r);
-crown.push(x,y,z,Math.sqrt(moment/area),area,light/area,1,(groupID++*7)%16);
+centres=sums.filter(p=>p[3]>0).map(resolve);
 }
+let i=0;
+for(const [x,y,z,a,g,r2] of centres)dest.push(x,y,z,Math.sqrt(r2),a,g,level,(i++*7)%16);
+return centres;
+}
+const shoots=fit(spurs,tree.sprays,sprays,0),cells=new Map();
+for(const p of shoots){
+const k=Math.floor(p[0]/1.34)+64*Math.floor(p[1]/1.34)+4096*Math.floor(p[2]/1.34);
+if(!cells.has(k))cells.set(k,p);
+}
+fit(shoots,[...cells.values()],crown,1);
 return {poles,trunk,limbs,tips,florets,sprays,crown};
 }
 const header=`#version 300 es
@@ -1508,20 +1525,39 @@ prev=ring;
 function distantWood(tree){
 const data=[];
 for(const [x,y,z,X,Y,Z,r,s] of tree.branches){
-if(r<.108||y<.54&&x*x+z*z>.015)continue;
-const dx=X-x,dy=Y-y,dz=Z-z,l=Math.hypot(dx,dy,dz),L=Math.hypot(dx,dz);
-const ax=L>0?dz/L:1,az=L>0?-dx/L:0,bx=az*dy/l,by=(dz*ax-dx*az)/l,bz=-ax*dy/l;
-let previous;
-for(let i=0;i<=5;i++){
-const a=(i%5)*2*Math.PI/5,A=Math.cos(a),B=Math.sin(a);
-const u=(A*ax+B*bx)*1.085,v=B*by*1.085,w=(A*az+B*bz)*1.085;
-const ring=[[x+u*r,y+v*r,z+w*r,20,u,v,w,0],[X+u*s,Y+v*s,Z+w*s,20,u,v,w,0]];
-if(previous)data.push(...previous[0],...previous[1],...ring[1],...ring[1],...ring[0],...previous[0]);
-previous=ring;
-}
+if(r<.038||y<.54&&x*x+z*z>.015)continue;
+const k=r>.11?1:2;
+const a=[x,y,z,r,X,Y,Z,k],b=[x,y,z,-r,X,Y,Z,k];
+const c=[X,Y,Z,s,x,y,z,-k],d=[X,Y,Z,-s,x,y,z,-k];
+data.push(...a,...b,...c,...c,...b,...d);
 }
 return data;
 }
+const boughVS=groupFrame+`
+out vec4 tint;
+void main(){
+vec3 p=plant(pos.xyz);
+float h=sat(pos.y*.13);
+vec3 a=sway(p,h*h*1.17);
+vec3 chord=plant(attr.xyz)-p;
+vec4 clip=project(a);
+float z=max(.1,clip.w),d=distance(a,eye);
+vec2 axis=vec2(dot(chord,right),dot(chord,up))-clip.xy/lens*(dot(chord,front)/z);
+vec2 normal=vec2(-axis.y,axis.x)*inversesqrt(dot(axis,axis)+.000001);
+bool trunk=abs(attr.w)<1.5;
+float radius=.5*screen.y*lens.y*place.w*abs(pos.w)/z;
+float width=max(radius,.56);
+vec2 offset=sign(pos.w*attr.w)*normal;
+clip.xy+=2.*width*offset*z/screen;
+gl_Position=clip;
+float blend=trunk?smoothstep(38.,62.,d):smoothstep(29.,47.,d);
+float fade=1.-smoothstep(134.,218.,d);
+float cover=min(1.,radius*1.29/width);
+vec3 bark=vec3(.099,.043,.097)+vec3(.07,.045,.081)*(.5+.5*offset.y);
+tint=vec4(mist(bark,p)*.78,cover*blend*fade*length(tree.xy));
+}`;
+const boughFS=`in vec4 tint;out vec4 color;
+void main(){color=tint;}`;
 const branchVS=modelCommon+`
 uniform highp sampler2D heights;
 out vec3 w,n;
@@ -1553,11 +1589,6 @@ flat in float band;
 out vec4 color;
 void main(){
 float dist=distance(w,eye);
-if(band>4.5){
-float alpha=smoothstep(36.,58.,dist)*(1.-smoothstep(117.,207.,dist));
-vec3 bark=vec3(.148,.076,.122)+vec3(.118,.137,.197)*sat(dot(n,moon));
-color=vec4(mist(bark,w),alpha*.94);return;
-}
 float reach=band<.5?14.:band<1.5||band>3.5?23.:band<2.5?50.:67.;
 float opacity=1.-smoothstep(reach*.61,reach,dist);
 if(opacity<.002 || (mirror<0.&&w.y<0.))discard;
@@ -2151,30 +2182,18 @@ gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT16,1024,1024);
 gl.framebufferRenderbuffer(F,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,z);
 gl.viewport(0,0,1024,1024);gl.enable(gl.DEPTH_TEST);
 gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-const list=[],{cos,sin,sqrt,hypot,PI}=Math;
+const list=[],{cos,sin,sqrt,PI}=Math;
 for(let i=0;i<16;i++){
 const r=random(0x391f0+i*980821),angle=()=>r()*2*PI;
-const phase=angle(),tone=r(),count=38+Math.floor(9*r());
+const phase=angle(),tone=r(),count=12+(i%4);
 const x=(i%4)*256+128,y=(i>>2)*256+128;
-const tips=[];
-for(let j=0;j<10;j++){
-const a=phase+2.4*j+.4*r(),d=19+sqrt(j/10)*65;
-tips.push([cos(a)*d,sin(a)*d]);
-}
-const placed=[];
 for(let j=0;j<count;j++){
-const [u,v]=tips[j%10],h=61*r()-29,R=18.25+7*r();
-let X,Y,a;
-for(let k=0;k<72;k++){
-a=angle();
-const d=10+r()*32;
-X=u+cos(a)*d;Y=v+sin(a)*d;
-if(hypot(X,Y)<99&&Math.max(Math.abs(X),Math.abs(Y))<94&&
-!placed.some(([l,m])=>(l-X)**2+(m-Y)**2<Math.max(10,27-.65*k)**2))break;
-}
-X=Math.max(-94,Math.min(94,X));Y=Math.max(-94,Math.min(94,Y));placed.push([X,Y]);
-const nz=(.39+.604*r())*(r()<.1?-1:1),s=sqrt(1-nz*nz);
-list.push(x+X,y+Y,h,R,s*cos(a),s*sin(a),nz,angle(),x+u,y+v,.785+.111*tone+.099*r(),.786+.0057*h-.00058*Y+.124*r());
+const k=j%4,a=phase+1.54*k+.24*sin(i+k),d=31+29*(.5+.5*sin(20*i+8*k));
+const u=cos(a)*d,v=sin(a)*d;
+const h=63*r()-26,R=28.5+10*r(),b=2.09*Math.floor(j/4)+a+.46*r();
+const X=u+cos(b)*25,Y=v+sin(b)*24;
+const nz=(.45+.545*r())*(r()<.08?-1:1),s=sqrt(1-nz*nz);
+list.push(x+X,y+Y,h,R,s*cos(b),s*sin(b),nz,angle(),x+u,y+v,.73+.155*tone+.129*r(),.737+.007*h-.00092*Y+.139*r());
 }
 }
 const [v,ix]=organMesh(2,false),buffers=[];
@@ -2316,7 +2335,7 @@ return mist(c,P)+air*vec3(.104,.015,.082);
 void startPoint(vec4 clip,float radius){
 gl_Position=clip;
 centre=screen*(.5+.5*clip.xy/max(clip.w,.02));
-gl_PointSize=ceil(2.*radius+1.6);
+gl_PointSize=ceil(2.*radius+1.06);
 }
 void hidePoint(){
 gl_Position=vec4(2.,2.,2.,1.);gl_PointSize=1.;energy=0.;
@@ -2331,7 +2350,7 @@ void main(){
 vec3 p=plant(pos.xyz);
 float d=distance(eye,p);
 float treeD=distance(eye,plant(vec3(0.,4.7,0.)));
-float fade=smoothstep(8.4,13.,d)*(1.-smoothstep(25.,43.,treeD))*length(tree.xy);
+float fade=smoothstep(8.4,13.,d)*(1.-smoothstep(30.,50.,treeD))*length(tree.xy);
 if(fade<.0001){hidePoint();return;}
 vec3 N=attr.xyz;N.xz=rot()*N.xz;
 float fold=attr.w;
@@ -2341,7 +2360,6 @@ vec3 c=sway(p,pow(sat(pos.y*.13),2.)*1.17)+size*N*(bud?.34:.185+.377*fold);
 vec4 clip=project(c);
 float pixel=.5*screen.y*lens.y/max(clip.w,.02);
 vec3 v=normalize(eye-c);
-fivefold=(bud?0.:1.)*vec2(cos(5.*variant.y),sin(5.*variant.y));
 side=dot(v,N);
 float tilt=abs(side);
 float headOn=2.37-1.08*fold+.14*fold*fold;
@@ -2351,13 +2369,21 @@ float area=bud?1.02:angular;
 float projected=size*pixel;
 vec2 n=vec2(dot(N,right),dot(N,up));
 axis=normalize(n+vec2(.00001,.00003));
+fivefold=vec2(0.);
+if(!bud&&projected>.72){
+mat3 axes=basis(N,variant.y);
+vec3 T=axis.y*right-axis.x*up;
+vec2 a=vec2(dot(T,axes[1]),dot(T,axes[0])*sign(side));
+float b=a.y*a.y;
+fivefold=vec2(a.x*(1.-12.*b+16.*b*b),a.y*(5.-20.*b+16.*b*b));
+}
 float major=bud?.677:.872-.172*fold;
 vec2 r=projected*vec2(major,area/(3.141593*major));
-span=sqrt(r*r+vec2(.402));
+span=sqrt(r*r+vec2(.402-.092*smoothstep(13.,22.,d)));
 float f=r.x*r.y/(span.x*span.y);
-float transfer=smoothstep(25.,43.,treeD);
+float transfer=smoothstep(30.,50.,treeD);
 float nearWeight=1.+.50*(1.-fade)*f;
-float farWeight=1.+.6*(1.-length(tree.xy))*f-.12*transfer*(1.-transfer);
+float farWeight=1.+.82*(1.-length(tree.xy))*f-.18*transfer*(1.-transfer);
 energy=fade*f*mix(nearWeight,farWeight,smoothstep(14.,19.,treeD));
 rgb=radiance(p,variant.x)*(bud?vec3(.87,.628,.801):vec3(1.));
 startPoint(clip,1.29*max(span.x,span.y)+.34);
@@ -2372,14 +2398,16 @@ void main(){
 vec2 x=gl_FragCoord.xy-centre;
 vec2 q=vec2(dot(x,vec2(axis.y,-axis.x)),dot(x,axis))/span;
 float rr=dot(q,q);
-float blur=min(.99,.37+.88/min(span.x,span.y));
+if(rr>2.31){color=vec4(0.);return;}
+float blur=min(.99,.19+.91/min(span.x,span.y));
 vec2 u=q*inversesqrt(max(rr,.00001));
 float y=u.y*u.y;
 vec2 harmonic=vec2(u.x*(1.-12.*y+16.*y*y),u.y*(5.-20.*y+16.*y*y));
-float lobes=dot(fivefold,harmonic)*smoothstep(1.08,3.8,span.x)*abs(side);
-float alpha=energy*(1.-smoothstep(1.-blur,1.+blur,rr-.205*lobes));
+float lobes=dot(fivefold,harmonic)*smoothstep(.95,2.84,span.x)*smoothstep(.0,.46,abs(side))*(.36+.64*abs(side));
+float alpha=energy*(1.-smoothstep(1.-blur,1.+blur,rr-.295*lobes));
 vec3 c=rgb*(.939+.116*min(rr,1.)-.048*q.y);
-c+=vec3(.044,-.084,-.039)*max(0.,1.-rr*3.);
+c+=vec3(.054,-.135,-.077)*max(0.,1.-rr*2.63);
+c+=.077*lobes*smoothstep(.05,.64,rr);
 color=vec4(c,alpha);
 }
 `;
@@ -2388,8 +2416,8 @@ flat out float inverseRadius;flat out vec2 tile;flat out float atlasLod;
 void main(){
 vec3 p=plant(pos.xyz);
 float d=distance(eye,plant(vec3(0.,4.7,0.)));
-float far=smoothstep(78.,122.,d);
-float start=mirror<0.?1.:smoothstep(25.,43.,d);
+float far=smoothstep(90.,136.,d);
+float start=mirror<0.?1.:smoothstep(30.,50.,d);
 float fade=attr.z<.5?start*(1.-far):far*(1.-smoothstep(228.,306.,d));
 if(fade<=.0001){hidePoint();return;}
 vec3 c=sway(p,pow(sat(pos.y*.13),2.)*1.17);
@@ -2397,15 +2425,16 @@ vec4 clip=project(c);
 float pixel=.5*screen.y*lens.y/max(clip.w,.02);
 float scale=place.w*pixel;
 float sigma=pos.w*scale;
-float radius=sqrt(1.49*sigma*sigma+1.68);
+float radius=sqrt(1.47*sigma*sigma+.772);
 inverseRadius=1./radius;
 float opticalArea=attr.x*scale*scale;
-energy=.635*opticalArea*inverseRadius*inverseRadius*fade*length(tree.xy);
+float retain=1.-.085*far-.19*far*(1.-far);
+energy=opticalArea*inverseRadius*inverseRadius*fade*length(tree.xy)*retain;
 tile=vec2(mod(attr.w,4.),floor(attr.w*.25))*.25+.125;
-atlasLod=clamp(log2(128.*inverseRadius)-.55,0.,6.8);
+atlasLod=clamp(log2(128.*inverseRadius)-.86+.57*smoothstep(.136,.61,inverseRadius),0.,6.6);
 float l=sat(.26*pos.y-.67);
-float shade=.512+.594*l+.076*pos.x-.043*pos.z;
-rgb=radiance(p,attr.y*shade)+vec3(.029,.026,.053);
+float shade=.396+.726*l+.087*pos.x-.054*pos.z;
+rgb=radiance(p,attr.y*shade)+vec3(.04,.032,.06);
 startPoint(clip,radius);
 }
 `;
@@ -2419,10 +2448,11 @@ vec2 q=(gl_FragCoord.xy-centre)*inverseRadius;
 vec4 t=textureLod(atlas,tile+clamp(q,vec2(-.988),vec2(.988))*.124,atlasLod);
 float edge=1.-smoothstep(.81,1.03,max(abs(q.x),abs(q.y)));
 float bell=max(0.,1.-dot(q,q));
-float weight=mix(2.02*bell*bell*bell,t.a*edge,.82);
+float grain=smoothstep(.24,.88,inverseRadius);
+float weight=mix(t.a*edge,1.40*bell*bell*bell,.035+.29*grain);
 vec3 detail=t.rgb/max(.17,t.a);
-float opacity=1.-exp(-energy*weight);
-color=vec4(rgb*(.592+.548*detail),opacity);
+float opacity=1.-exp(-energy*weight*1.19);
+color=vec4(rgb*(.231+.98*detail),opacity);
 }
 `;
 function organMesh(level,bud){
@@ -2566,7 +2596,7 @@ gl.attachShader(p,s);
 gl.linkProgram(p);programs.push(p);return p;
 }
 const sky=program(fullscreen,skyFS),terrain=program(terrainVS,terrainFS),water=program(terrainVS,waterFS);
-const branches=program(branchVS,branchFS),flora=program(sprayVS,sprayFS),rosettes=program(distantVS,distantFS),organ=program(organVS,organFS);
+const branches=program(branchVS,branchFS),boughs=program(boughVS,boughFS),flora=program(sprayVS,sprayFS),rosettes=program(distantVS,distantFS),organ=program(organVS,organFS);
 const falling=program(fallingVS,fallingFS);
 const blur=program(fullscreen,blurFS),finish=program(fullscreen,finishFS);
 const units=['atlas','grain','mapTex','pond','frameTex','glow','aura','sceneDepth','previous','barkTex','barkRelief','heights','surfaces','reliefs','lightField'];
@@ -2856,11 +2886,11 @@ group.n+=16;
 }
 }
 }
-function forestDraw(refl){
+function forestDraw(refl,bottom,top){
 const {eye:E,front:F,right:R,up:U,lens:L}=unif;
 const bands=[25,46,75,114,175,Infinity],spans=[4,5,7,10,14,0];
-const groups=forest.map(()=>({distant:[],poles:[],trunk:[],limbs:[],tips:[]}));
-const layers=Array.from({length:6},()=>forest.map(()=>({sprays:[],crown:[],florets:[]})));
+const groups=forest.map(()=>({poles:[],trunk:[],limbs:[],tips:[]}));
+const layers=Array.from({length:6},()=>forest.map(()=>({sprays:[],crown:[],florets:[],distant:[]})));
 for(const h of heads)h.n=0;
 function append(g,t,blend=1){g.push(t[0],t[1],t[2],t[3],t[4]*blend,t[5]*blend,t[6],t[7])}
 for(const t of trees){
@@ -2868,6 +2898,10 @@ const x=t[0]-E[0],y=t[1]+t[3]*4.7-E[1],z=t[2]-E[2],r=t[3]*8.6+.55;
 const f=F[0]*x+F[1]*y+F[2]*z,d=sqrt(x*x+y*y+z*z);
 if(f< -r||d>306||Math.abs(x*R[0]+z*R[2])>f/L[0]+r*sqrt(1+1/(L[0]*L[0]))||
 Math.abs(x*U[0]+y*U[1]+z*U[2])>f/L[1]+r*sqrt(1+1/(L[1]*L[1])))continue;
+if(refl){
+const yView=x*U[0]+y*U[1]+z*U[2];
+if(yView<f*bottom-r*sqrt(1+bottom*bottom)||yView>f*top+r*sqrt(1+top*top)||hypot(x,z)+r<unif.minWater)continue;
+}
 const g=groups[t[8]],edge=d-r;
 const radii=forest[t[8]].radii;
 function visible(rad,reach){
@@ -2878,7 +2912,7 @@ return Math.abs(x*R[0]+z*R[2])<=f/L[0]+m*sqrt(1+1/(L[0]*L[0]))&&
 Math.abs(x*U[0]+y*U[1]+z*U[2])<=f/L[1]+m*sqrt(1+1/(L[1]*L[1]));
 }
 if(visible(radii.poles,67))append(g.poles,t);
-if(d+r>36&&visible(radii.poles+.2,207))append(g.distant,t);
+const showFork=d+r>29&&visible(radii.trunk+.25,218);
 if(visible(radii.trunk,50))append(g.trunk,t);
 if(visible(radii.limbs,23))append(g.limbs,t);
 if(!refl&&visible(radii.tips,14))append(g.tips,t);
@@ -2892,9 +2926,10 @@ weight=1-u*u*(3-2*u);
 for(let k=j;k<=(weight<1?j+1:j);k++){
 const layer=layers[k][t[8]],w=k===j?weight:1-weight;
 if(w<=1e-6)continue;
-if(!refl&&d<43&&d+r>8.4)append(layer.florets,t,w);
-if(d<122&&(refl||d>25))append(layer.sprays,t,w);
-if(d>78)append(layer.crown,t,w);
+if(showFork)append(layer.distant,t,w);
+if(!refl&&d<50&&d+r>8.4)append(layer.florets,t,w);
+if(d<136&&(refl||d>30))append(layer.sprays,t,w);
+if(d>90)append(layer.crown,t,w);
 }
 }
 function batch(key,set=groups){
@@ -2905,13 +2940,13 @@ upload(a);forest[j][key](a.length/8);
 }
 gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
 gl.enable(gl.CULL_FACE);gl.cullFace(refl?gl.FRONT:gl.BACK);
-use(branches);gl.depthMask(false);batch('distant');gl.depthMask(true);batch('poles');batch('trunk');batch('limbs');
+use(branches);batch('poles');batch('trunk');batch('limbs');
 gl.depthMask(false);
 batch('tips');gl.disable(gl.CULL_FACE);
-use(flora);
 for(let j=layers.length-1;j>=0;j--){
+use(boughs);batch('distant',layers[j]);use(flora);
 batch('crown',layers[j]);batch('sprays',layers[j]);
-if(!refl&&j<2){use(rosettes);batch('florets',layers[j]);use(flora)}
+if(!refl&&j<3){use(rosettes);batch('florets',layers[j]);}
 }
 gl.depthMask(true);
 if(!refl){
@@ -2934,6 +2969,7 @@ unif={right:[az,0,ax],lens:[lensY/aspect,lensY],screen:[W,H],now,wind,gust,drift
 function drawPass(mirror){
 unif.eye=[x,y*mirror,z];unif.front=[ax*cy,sy*mirror,-az*cy];
 unif.up=[-ax*sy,cy*mirror,az*sy];unif.mirror=mirror;
+unif.screen=mirror<0?[reflection.width,reflection.height]:[W,H];
 useTarget(mirror===1?(aa||main):reflection);
 if(mirror<0){gl.enable(gl.SCISSOR_TEST);gl.scissor(0,lo,reflection.width,hi-lo)}
 gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -2942,7 +2978,7 @@ gl.enable(gl.CULL_FACE);gl.cullFace(mirror<0?gl.FRONT:gl.BACK);use(objects);prop
 use(terrain);groundDraw();detailsDraw(mirror<0);
 gl.depthFunc(gl.LEQUAL);quad(sky);gl.depthFunc(gl.LESS);
 if(mirror===1&&waterVisible){bind(3,reflection.tex);use(water);waterDraw()}
-forestDraw(mirror===-1);
+forestDraw(mirror===-1,(2*lo/H2-1)/lensY,(2*hi/H2-1)/lensY);
 if(mirror<0)gl.disable(gl.SCISSOR_TEST);
 }
 let near=Infinity,far=-Infinity,dist2=Infinity;
