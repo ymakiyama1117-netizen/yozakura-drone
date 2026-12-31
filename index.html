@@ -765,6 +765,13 @@ mat3 basis(vec3 N,float roll){
  vec3 R=a*cos(roll)+cross(N,a)*sin(roll);
  return mat3(R,cross(N,R),N);
 }
+// Keep a receding proxy from cutting holes in the incoming curved petals.
+// Bias only the depth test, leaving the projected outline and pose untouched.
+vec4 underlay(vec3 w,float gap){
+ vec4 clip=project(w);
+ clip.z+=.084*gap/max(clip.w+gap,.042);
+ return clip;
+}
 vec3 petalPink(float variation,float light){
  return mix(vec3(.94,.835,.96),vec3(.99,.528,.762),variation)*light;
 }
@@ -810,8 +817,11 @@ void main(){
  pigment=petalPink(treeInfo.z,treeInfo.w);
  float a=.615+facing.w*.044,b=1.24+facing.w*.07;
  float t=smoothstep(a,a+.19,d),u=smoothstep(b,b+.23,d);
- lod=resolutionTier<.5?t:(resolutionTier<1.5?max(1.-t,u):max(1.-u,smoothstep(2.12,3.32,d)));
- gl_Position=project(world);
+ float blendIn=resolutionTier<.5?1.:(resolutionTier<1.5?t:u);
+ float blendOut=resolutionTier<.5?t:(resolutionTier<1.5?u:smoothstep(2.12,3.32,d));
+ float retreat=1.-blendIn;
+ lod=max(retreat*retreat,blendOut*blendOut);
+ gl_Position=underlay(world,size*.84*retreat);
 }`;
 const organFS=`
 in vec3 norm,world,pigment;
@@ -868,7 +878,8 @@ void main(){
  vec3 q=vec3(corner*(1.086-.227*tilt),length(corner)*(.155+.415*tilt));
  if(bud)q=vec3(corner*.685,.37+length(corner)*.12);
  vec3 w=pt+axes*q*s;
- gl_Position=project(w);
+ gl_Position=underlay(w,1.24*s*(1.-mask.x));
+ mask.x=mask.x*(2.-mask.x);
  float k=bud?2.:step(.47,extra.y);
  tex=(vec2(.5+k,.5)+corner*vec2(.496,-.496))*.25;
  float b=clamp((.492+.068*pos.y+.154*extra.y)*tree.w,.72,1.045);
